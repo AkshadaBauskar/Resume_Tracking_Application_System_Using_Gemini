@@ -1,0 +1,11 @@
+# secrets
+.env
+.env.*
+
+# virtual environments
+venv/
+.venv/
+
+# python junk (optional but recommended)
+__pycache__/
+*.py[cod]

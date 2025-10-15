@@ -1,0 +1,177 @@
+Here’s a clear, end-to-end write-up of the ATS Resume Screening App I built—what it does, how it works under the hood, and why I made each technical choice.
+(Model used: gemini-2.25-flash)
+
+1) What I built (and why)
+
+I created a lightweight Applicant Tracking System (ATS) assistant that compares a candidate’s resume (PDF) with a pasted Job Description (JD) and answers four practical questions:
+
+Tell me about the resume – a concise profile summary.
+
+How can I improvise my skills – targeted, actionable upskilling advice.
+
+What keywords are missing – the exact skills/terms the JD expects but the resume lacks.
+
+Percentage match – a rough compatibility score with short justification bullets.
+
+I chose gemini-2.25-flash because it’s a fast, multimodal model—great latency for interactive apps—and can reason over text + images (I convert the resume PDF to an image so the model can “see” formatting and non-selectable text).
+
+2) High-level flow
+
+User inputs: JD text in a large textbox + uploads a resume as PDF.
+
+PDF → Image: I convert the first page of the PDF to a JPEG (via pdf2image + Poppler).
+
+Multimodal prompt: I send [instruction prompt, resume image part, JD text] to Gemini in a single call.
+
+LLM output: Depending on which button the user pressed, the model returns a summary, improvement plan, missing keywords, or a percentage match with rationale.
+
+Display: Streamlit renders the answer neatly on the page.
+
+3) Tech stack & key libraries
+
+Streamlit – quick, reactive UI (st.text_area, st.file_uploader, four buttons, simple layout).
+
+dotenv – loads GOOGLE_API_KEY from .env.
+
+google-generativeai – the official Python client; I configure it with the key and call
+GenerativeModel("gemini-2.25-flash").
+
+pdf2image – turns the uploaded PDF into PIL images.
+
+Poppler (Windows) – native dependency that pdf2image calls (pdfinfo.exe, pdftoppm.exe).
+
+Pillow (PIL) – for image manipulation (convert first page to JPEG bytes).
+
+base64 – encodes the JPEG so it can be passed as a “part” to the model.
+
+Note (Windows/Poppler): I installed Poppler and pointed pdf2image to
+C:\poppler-XX.XX.XX\Library\bin (the folder that actually contains pdfinfo.exe & pdftoppm.exe).
+You can either add this to your system PATH or pass poppler_path= in code.
+
+4) Multimodal request structure (why it works)
+
+Gemini expects a list of “parts”. I feed it three:
+
+Instruction / role prompt – e.g., “You are an experienced Technical HR Manager…evaluate alignment…”
+This anchors the model’s behavior and output format.
+
+Resume image – the first page of the PDF converted to JPEG and base64-encoded:
+
+{"mime_type": "image/jpeg", "data": "<base64 bytes>"}
+
+
+This lets Gemini “see” the resume even if it’s not selectable text (logos, columns, OCR issues, etc.).
+
+Job description text – the exact JD pasted by the user.
+
+Order matters: I put the instruction first (behavior), then the resume (the thing to analyze), then the JD (the target to compare against). That keeps the model focused.
+
+5) Core functions (what each does)
+input_pdf_setup(uploaded_file)
+
+Reads the uploaded PDF bytes.
+
+Uses pdf2image.convert_from_bytes(...) (with poppler_path on Windows) to rasterize to images.
+
+Picks first page (fast and usually enough to infer a profile; can be extended to loop all pages).
+
+Saves to an in-memory JPEG (BytesIO), then base64-encodes it into a Gemini part:
+
+[{"mime_type": "image/jpeg", "data": base64_str}]
+
+
+Returns the parts list for the model call.
+
+(Why first page?) For latency and token efficiency. Most resumes summarize core info on page 1. If your resumes are multi-page heavy, you can iterate pages and send several images (watch token limits/latency).
+
+get_gemini_response(instruction_text, pdf_parts, jd_text)
+
+Instantiates genai.GenerativeModel("gemini-2.25-flash").
+
+Calls generate_content([instruction_text, pdf_parts[0], jd_text]).
+
+Returns response.text.
+
+(Why 2.25-flash?) It’s optimized for speed with strong enough reasoning for this task, especially when the resume is supplied as an image.
+
+6) Prompt design (the secret sauce)
+
+I wrote focused prompts for each button. They all follow a few rules:
+
+Role + domain: “Experienced Technical HR Manager” and explicitly list domains (Data Science, Big Data Engineering, Data Analytics, etc.) so the model uses the right vocabulary.
+
+Task clarity: e.g., for keywords—“List missing keywords from JD not found in resume.”
+
+Output constraints: e.g., “Concise, structured evaluation”; “2–3 bullet points for justification”; “Return just the list”.
+
+Buttons and the prompts they trigger:
+
+Tell me about the resume: holistic summary of strengths/weaknesses vs JD.
+
+How can I improvise my skills: actionable upskilling roadmap (specific skills, projects, certs).
+
+What keywords are missing: crisp list of missing terms/skills.
+
+Percentage Match: return a 0–100% score + 2–3 bullets explaining the score (pros/cons).
+
+This separation lets me keep the model focused and shortens outputs (better UX + lower tokens).
+
+
+7) Streamlit UX
+
+st.text_area for JD (because JDs are long).
+
+st.file_uploader(type=["pdf"]) for resumes.
+
+Four st.button(...) handlers—each composes the proper prompt and calls the model once.
+
+Minimal UI by design—fast iteration, fewer moving parts.
+
+8) Performance & reliability choices
+
+Flash model: lower latency for interactive clicks.
+
+First page only: big speedup; can extend to more pages behind a toggle if needed.
+
+Graceful errors: I check for file presence and give clear messages (“Please upload the resume”).
+For Poppler, I pass poppler_path explicitly on Windows to avoid PATH pitfalls.
+
+9) Known limitations (and easy upgrades)
+
+Single page by default: For heavily multi-page resumes, loop pages and either:
+
+Send multiple images (watch cost/latency), or
+
+Extract text with a PDF text extractor as a second modality alongside the image.
+
+Heuristic scoring: “Percentage match” is LLM-estimated. For stricter scoring:
+
+Extract keywords from JD and resume → compute overlap (Jaccard/F1) → blend with LLM reasoning.
+
+Token budgeting: Very long JDs + multi-page images can hit limits. Add truncation/summarization when needed.
+
+International resumes: Consider locale hints (e.g., spellings, date formats) in the instruction prompt.
+
+10) Setup notes (Windows)
+
+Install Poppler for Windows and point to the correct bin:
+C:\poppler-24.08.0\Library\bin
+Add to PATH or pass poppler_path= to convert_from_bytes.
+
+Keep GOOGLE_API_KEY in .env, then:
+
+from dotenv import load_dotenv; load_dotenv()
+import google.generativeai as genai
+genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+
+Why this design works
+
+Multimodal: By sending the resume as an image, the model can handle complex layouts, logos, and non-selectable text—common in real resumes.
+
+Task-specific prompts: Each button gives the model a narrow job, reducing hallucinations and making outputs more useful.
+
+Speed first: gemini-2.25-flash + first-page inference → snappy, “feels instant” UX.
+
+Simplicity: Streamlit + a few well-placed functions = maintainable codebase you can extend (e.g., export to PDF, add history, or store reviews).
+
+If you want, I can also share a multi-page variant and a keyword-overlap scoring snippet you can blend with the LLM’s match score.
